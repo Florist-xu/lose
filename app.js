@@ -396,10 +396,23 @@ function trackHold(lm) {
 }
 function track(lm) {
   if (HOLD) return trackHold(lm);
+  // 防误判(动作快时画面模糊,另一条腿的膝盖点会瞬间"跳"到髋部以上,一次抬腿被算成左右各一次):
+  //  ① 只有明显比另一侧膝盖高的那条腿才算开始抬腿;② 抬腿至少持续 120ms 且确实过了髋部;
+  //  ③ 同一条腿两次计数间隔至少 350ms;④ 关键点可见度太低的帧不用来开始抬腿
+  const now = performance.now(), K = { L: kneeVal(lm, 'L'), R: kneeVal(lm, 'R') };
+  S.lastLift ??= { L: 0, R: 0 };
   for (const side of ['L', 'R']) {
-    const k = kneeVal(lm, side), l = S.lifts[side];
-    if (k < 0) { l.lifting = true; if (k < l.minK) l.minK = k; const f = feats(lm, side), sc = score(tpl(), f); if (sc < (l.best ?? 1e9)) { l.best = sc; l.feat = f; } } // 抬腿过程中取与当前动作最匹配的一帧(手按到膝盖的时机因人而异)
-    else if (l.lifting && k > 0.2) { if (S.phase === 'active' && !S.paused) onLift(side); S.lifts[side] = mkLift(); }
+    const k = K[side], o = K[side === 'L' ? 'R' : 'L'], l = S.lifts[side];
+    const vis = Math.min(lm[side === 'L' ? 23 : 24].visibility ?? 1, lm[side === 'L' ? 25 : 26].visibility ?? 1);
+    if (k < 0 && (l.lifting || (k < o - 0.15 && vis > 0.4))) {
+      if (!l.lifting) { l.lifting = true; l.t0 = now; }
+      if (k < l.minK) l.minK = k; const f = feats(lm, side), sc = score(tpl(), f); if (sc < (l.best ?? 1e9)) { l.best = sc; l.feat = f; } // 抬腿过程中取与当前动作最匹配的一帧(手按到膝盖的时机因人而异)
+    }
+    else if (l.lifting && k > 0.2) {
+      const real = now - l.t0 >= 120 && l.minK < -0.03 && now - S.lastLift[side] >= 350;
+      if (real && S.phase === 'active' && !S.paused) { onLift(side); S.lastLift[side] = now; }
+      S.lifts[side] = mkLift();
+    }
   }
 }
 
@@ -576,12 +589,13 @@ async function prepNcmRest(pid) {
 async function freshNcmUrl(resume) {   // 播放地址过期时重新获取并回到原位置
   const nid = restAudio.dataset.ncm; if (!nid) return;
   const pos = restAudio.currentTime || restPos.t;
-  const d = (await ncm('/song/url/v1', { id: nid, level: 'exhigh' })).data?.[0]; if (!d?.url) return;
+  const d = (await ncm('/song/url/v1', { id: nid, level: 'exhigh' })).data?.[0]; if (!d?.url) return false;
   restAudio.src = https_(d.url); restAudio.dataset.urlAt = Date.now();
   await new Promise(r => { restAudio.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 4000); });
   try { restAudio.currentTime = pos; } catch {}
   restPos = { src: restAudio.src, t: pos };
   if (resume) restAudio.play().catch(() => {});
+  return true;
 }
 async function prepareRest(forceAll = false) {
   if (restAudio.dataset.prev) return; // 音乐页正在试听,不打断
@@ -600,7 +614,21 @@ async function loadTracks() {
 }
 // 休息结束时暂停并记住进度,下次休息从断点继续(同一首歌),而不是重新开始
 let restPos = { src: '', t: 0 };
-restAudio.addEventListener('error', () => { if (!restAudio.dataset.prev && isNcmRest() && restAudio.dataset.ncm) freshNcmUrl(S.phase === 'rest' && S.groupBreak && !S.paused).catch(() => {}); });
+// 休息音乐放不了:网易云先重新取一次地址(可能过期);还不行 / 本地文件坏了 → 自动换下一首(连续失败 5 次就停)
+let restFails = 0;
+restAudio.addEventListener('playing', () => { restFails = 0; delete restAudio.dataset.retried; });
+restAudio.addEventListener('error', async () => {
+  if (restAudio.dataset.prev || !restAudio.getAttribute('src')) return;
+  const inRest = S.phase === 'rest' && S.groupBreak && !S.paused, relax = Date.now() < relaxUntil;
+  if (isNcmRest() && restAudio.dataset.ncm && !restAudio.dataset.retried) {
+    restAudio.dataset.retried = '1';
+    try { if (await freshNcmUrl(inRest || relax)) return; } catch {}
+  }
+  if (++restFails > 5) return;
+  delete restAudio.dataset.retried; restPos = { src: '', t: 0 };
+  await prepareRest(true);
+  if (inRest) playRestMusic(); else if (relax) restAudio.play().catch(() => {});
+});
 restAudio.addEventListener('pause', () => { if (!restAudio.ended && restAudio.currentTime > 0.5) restPos = { src: restAudio.src, t: restAudio.currentTime }; });
 // 休息音乐进度条:训练中常驻在画面顶部,▶(绿)=正在播放,⏸=已暂停,一眼看出是否暂停
 const mbar = $('musicBar'), mm = t => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
@@ -882,7 +910,7 @@ async function playItem(item, queue) {
   if (queue) PL.q = queue;
   PL.i = PL.q.findIndex(x => x.key === item.key); if (PL.i < 0) { PL.q = [item]; PL.i = 0; }
   if (restAudio.dataset.prev === item.key && restAudio.getAttribute('src')) { if (restAudio.paused) restAudio.play().catch(() => {}); else restAudio.pause(); return; }
-  restAudio.dataset.prev = item.key; restAudio.pause();
+  restAudio.dataset.prev = item.key; restAudio.pause(); plSkipKey = '';
   syncMini(); syncPlayer(); markPlaying(); loadLyrics(item);
   try {
     let src;
@@ -896,9 +924,22 @@ async function playItem(item, queue) {
     if (restAudio.dataset.prev !== item.key) return;   // 期间又点了别的歌
     restAudio.src = src; restAudio.loop = PL.mode === 'one'; restAudio.muted = false;
     await restAudio.play();
-  } catch (err) { toast('无法播放:' + err.message); }
+  } catch (err) {
+    if (restAudio.dataset.prev !== item.key || err.name === 'AbortError') return;   // 已换歌,不处理
+    if (err.name === 'NotAllowedError') toast('播放被拦截,点一下播放按钮');
+    else skipBroken(item.key, '无法播放:' + err.message);
+  }
   syncMini(); syncPlayer(); markPlaying();
 }
+// 歌曲无法播放(无版权/VIP/地址失效/文件损坏)时自动切下一首;整个列表都放不了就停下,避免死循环
+let plFails = 0, plSkipKey = '';
+function skipBroken(key, msg) {
+  if (plSkipKey === key) return; plSkipKey = key;
+  if (PL.q.length > 1 && ++plFails < PL.q.length) { toast(msg + ',自动播放下一首', 1800); setTimeout(() => { if (restAudio.dataset.prev === key) stepPlay(1); }, 700); }
+  else { plFails = 0; toast(msg); }
+}
+restAudio.addEventListener('playing', () => { plFails = 0; plSkipKey = ''; });
+restAudio.addEventListener('error', () => { const k = restAudio.dataset.prev; if (k && restAudio.getAttribute('src')) skipBroken(k, '这首歌加载失败'); });
 function previewTrack(id, ctx) {   // 播放本地歌曲(休息音乐列表)
   const t = tracks.find(x => x.id === id); if (!t) return;
   const q = (ctx || [id]).map(i => tracks.find(x => x.id === i)).filter(Boolean).map(itemLocal);
@@ -1143,20 +1184,35 @@ function fxBurstAt(el) {
   const [x, y, w, h] = fxRel(el.firstElementChild || el), n = 26 + (FX.energy * 30 | 0);
   for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, v = 40 + Math.random() * 140; fxAdd(x + Math.random() * Math.min(w, FX.w * 0.8), y + h / 2 + (Math.random() - 0.5) * h, Math.cos(a) * v, Math.sin(a) * v - 30, 0.8 + Math.random() * 0.9, 2 + Math.random() * 4); }
 }
+// 频谱分析接在一个"影子"音频上(静音,跟随 restAudio 同步播放),真正出声的 restAudio 不接 WebAudio:
+// iOS 切后台/锁屏会挂起 AudioContext,出声元素若接在里面就会"进度在走但没声音"
 let fxCtx = null;
+const fxShadow = new Audio(); fxShadow.crossOrigin = 'anonymous'; fxShadow.preload = 'auto'; fxShadow.setAttribute('playsinline', '');
 function fxAudio() {   // 首次打开播放页时(用户点击)接入音频分析;失败也不影响播放
   if (FX.an || !window.AudioContext) return;
   try {
-    fxCtx = new AudioContext(); const src = fxCtx.createMediaElementSource(restAudio);
+    fxCtx = new AudioContext(); const src = fxCtx.createMediaElementSource(fxShadow), mute = fxCtx.createGain(); mute.gain.value = 0;
     FX.an = fxCtx.createAnalyser(); FX.an.fftSize = 256; FX.buf = new Uint8Array(FX.an.frequencyBinCount);
-    src.connect(FX.an); FX.an.connect(fxCtx.destination);
-    restAudio.addEventListener('play', () => { if (fxCtx.state !== 'running') fxCtx.resume().catch(() => {}); });
+    src.connect(FX.an); FX.an.connect(mute); mute.connect(fxCtx.destination);
     fxCtx.resume().catch(() => {});
+    fxSync();
   } catch (e) { console.warn('音频分析不可用', e); FX.an = null; }
 }
+function fxSync() {   // 播放页可见且在播放时,影子跟着 restAudio 走;否则停下(不耗流量、不抢锁屏控制)
+  if (!FX.an) return;
+  const s = restAudio.currentSrc || restAudio.src;
+  if (player.hidden || document.hidden || restAudio.paused || !s) { if (!fxShadow.paused) fxShadow.pause(); return; }
+  if (fxShadow.src !== s) fxShadow.src = s;
+  if (fxCtx.state !== 'running') fxCtx.resume().catch(() => {});
+  if (fxShadow.readyState >= 1 && !fxShadow.seeking && Math.abs(fxShadow.currentTime - restAudio.currentTime) > 0.35) fxShadow.currentTime = restAudio.currentTime;
+  if (fxShadow.paused) fxShadow.play().catch(() => {});
+}
+restAudio.addEventListener('pause', fxSync); restAudio.addEventListener('play', fxSync);
+document.addEventListener('visibilitychange', fxSync);
 let fxLast = performance.now();
 function fxFrame(now) {
   const dt = Math.min(0.05, (now - fxLast) / 1000); fxLast = now;
+  fxSync();
   if (player.hidden) return;
   if (FX.an && !restAudio.paused) {   // 低频能量 -> 律动
     FX.an.getByteFrequencyData(FX.buf); let s = 0; for (let i = 1; i < 12; i++) s += FX.buf[i];
@@ -1194,7 +1250,7 @@ let stLast = performance.now();
     stageFrame(now, sdt);
     if (!restAudio.paused) { lyTick(false); const d = restAudio.duration; if (isFinite(d) && d > 0) { $('pFill').style.width = restAudio.currentTime / d * 100 + '%'; $('pCurT').textContent = dur(restAudio.currentTime || 0.001); $('pDurT').textContent = dur(d); } }
     fxFrame(now || performance.now());
-  }
+  } else if (!fxShadow.paused) fxShadow.pause();   // 关掉播放页:影子停下
   requestAnimationFrame(lyLoop);
 })();
 restAudio.addEventListener('loadedmetadata', () => { const d = restAudio.duration; if (isFinite(d)) $('pDurT').textContent = dur(d); });
