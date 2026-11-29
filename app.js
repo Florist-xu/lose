@@ -315,36 +315,79 @@ async function doSave(p) {
   }
 }
 const histView = html => { $('pgHist').innerHTML = html; };
+// 记录页:月历视图。顶部月份标签可直接跳月,日历左右滑动/箭头翻月,格子颜色深浅 = 当天锻炼时长,点某天在下方看详情
+const HV = { map: new Map(), ym: '', sel: '' };
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const ymOf = s => s.slice(0, 7), ymShift = (ym, n) => { const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + n, 1); return ymd(d).slice(0, 7); };
 async function openHistory() {
-  histView('<h2>历史记录</h2><div class="sub">加载中…</div>', true);
+  if (!HV.map.size) histView('<h2>历史记录</h2><div class="sub">加载中…</div>');
   try {
     const days = await (await fetch('api/days?user=' + encodeURIComponent(USER))).json();
     if (!Array.isArray(days)) throw new Error(days.error || '返回格式错误');
-    const rows = days.map(d => `<div class="dayrow" data-day="${esc(d.day)}"><span>${esc(d.day)}</span><span>${d.sessions} 次 · ${fmtDur(d.total_sec)}</span></div>`).join('');
-    histView(`<h2>历史记录 · ${esc(USER)}</h2><div class="sub">按天汇总的锻炼时长,点击查看详情</div>${rows || '<div class="sub">还没有记录</div>'}<div class="btns"><button id="bClose">关闭</button></div>`, true);
-    $('bClose').onclick = closeModal;
-    $('pgHist').querySelectorAll('.dayrow').forEach(el => el.onclick = () => openDay(el.dataset.day));
+    if (HV.user !== USER) { HV.user = USER; HV.ym = ''; }   // 换了账户:回到最新月份
+    HV.map = new Map(days.map(d => [d.day, d]));
+    const latest = days.map(d => d.day).sort().pop();
+    if (!HV.ym) HV.ym = ymOf(latest || ymd(new Date()));
+    if (!HV.map.has(HV.sel)) HV.sel = days.map(d => d.day).filter(d => ymOf(d) === HV.ym).sort().pop() || '';
+    renderHist();
   } catch (e) {
-    histView(`<h2>历史记录</h2><div class="note bad">加载失败:${esc(e.message)}</div><div class="btns"><button id="bClose">关闭</button></div>`, true);
-    $('bClose').onclick = closeModal;
+    histView(`<h2>历史记录</h2><div class="note bad">加载失败:${esc(e.message)}</div>`);
   }
 }
+function streakDays() {   // 连续打卡:从今天(今天没练就从昨天)往前数
+  const d = new Date(); if (!HV.map.has(ymd(d))) d.setDate(d.getDate() - 1);
+  let n = 0; while (HV.map.has(ymd(d))) { n++; d.setDate(d.getDate() - 1); } return n;
+}
+function renderHist() {
+  const today = ymd(new Date()), curYm = today.slice(0, 7), ym = HV.ym, [y, m] = ym.split('-').map(Number);
+  const months = [...new Set([...HV.map.keys()].map(ymOf).concat(curYm))].sort().reverse();
+  const inMonth = [...HV.map.values()].filter(d => ymOf(d.day) === ym);
+  const tot = inMonth.reduce((s, d) => s + d.total_sec, 0), cnt = inMonth.reduce((s, d) => s + d.sessions, 0);
+  const first = new Date(y, m - 1, 1), lead = (first.getDay() + 6) % 7, nDays = new Date(y, m, 0).getDate();
+  let cells = '日一二三四五六'.split('').slice(1).concat('日').map(w => `<span class="wk">${w}</span>`).join('');
+  for (let i = 0; i < lead; i++) cells += '<span class="hday blank"></span>';
+  for (let i = 1; i <= nDays; i++) {
+    const day = `${ym}-${String(i).padStart(2, '0')}`, d = HV.map.get(day), a = d ? Math.min(1, 0.25 + d.total_sec / 2400) : 0;
+    const cls = ['hday', d ? '' : 'off', day === today ? 'today' : '', day === HV.sel ? 'sel' : '', day > today ? 'fut' : ''].join(' ');
+    cells += `<button class="${cls}" data-day="${day}" style="--a:${a.toFixed(2)}">${i}${d ? `<small>${Math.round(d.total_sec / 60)}′</small>` : ''}</button>`;
+  }
+  const chev = dir => `<svg viewBox="0 0 24 24"><path d="${dir < 0 ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7'}"/></svg>`;
+  histView(`<h2>历史记录 · ${esc(USER)}</h2>
+    <div class="hmonths">${months.map(x => `<button data-ym="${x}" class="${x === ym ? 'on' : ''}">${x === curYm ? '本月' : x.slice(0, 4) === curYm.slice(0, 4) ? +x.slice(5) + '月' : x.slice(0, 4) + '年' + +x.slice(5) + '月'}</button>`).join('')}</div>
+    <div class="hcal">
+      <div class="hcal-hd"><button class="ib" id="hPrev" aria-label="上个月">${chev(-1)}</button><b>${y}年${m}月</b><button class="ib" id="hNext" aria-label="下个月" ${ym >= curYm ? 'disabled' : ''}>${chev(1)}</button></div>
+      <div class="hstats"><div><b>${inMonth.length}</b><small>训练天数</small></div><div><b>${tot >= 3600 ? Math.floor(tot / 3600) + '时' + Math.round(tot % 3600 / 60) + '分' : Math.round(tot / 60) + '分'}</b><small>本月总时长</small></div><div><b>${streakDays()}</b><small>当前连续(天)</small></div></div>
+      <div class="hgrid" id="hGrid">${cells}</div>
+      <div class="hlegend">少<i style="--a:.25"></i><i style="--a:.5"></i><i style="--a:.75"></i><i style="--a:1"></i>多 · ${cnt} 次</div>
+    </div>
+    <div class="hdetail" id="hDetail"></div>`);
+  const pickYm = v => { HV.ym = v > curYm ? curYm : v; HV.sel = [...HV.map.keys()].filter(d => ymOf(d) === HV.ym).sort().pop() || ''; renderHist(); };   // 翻月后默认选中该月最后一次锻炼
+  const go = n => pickYm(ymShift(HV.ym, n));
+  $('hPrev').onclick = () => go(-1); $('hNext').onclick = () => go(1);
+  $('pgHist').querySelectorAll('[data-ym]').forEach(b => b.onclick = () => pickYm(b.dataset.ym));
+  $('pgHist').querySelector('.hmonths .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  $('pgHist').querySelectorAll('.hday[data-day]').forEach(b => b.onclick = () => { if (!HV.map.has(b.dataset.day)) return; HV.sel = b.dataset.day; renderHist(); });
+  let sx = 0, sy = 0; const g = $('hGrid');   // 左右滑动翻月
+  g.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  g.addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy; if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0 && HV.ym >= curYm) return; go(dx < 0 ? 1 : -1); } });
+  if (HV.sel && ymOf(HV.sel) === ym) openDay(HV.sel);
+  else $('hDetail').innerHTML = `<div class="sub">${inMonth.length ? '点日历上有颜色的日期查看当天详情' : '这个月还没有锻炼记录'}</div>`;
+}
 async function openDay(day) {
+  const box = $('hDetail'); if (!box) return;
   try {
     const list = await (await fetch('api/sessions?day=' + encodeURIComponent(day) + '&user=' + encodeURIComponent(USER))).json();
-    const html = list.map(s => `<div class="sess"><b>${esc(new Date(s.started_at).toLocaleTimeString())}</b> · 总用时 ${fmtDur(s.duration_sec)} · 动作用时 ${fmtDur(s.active_sec)} · ${esc(s.workout_name || '')} · 完成 ${s.moves_done} 个动作
+    if (HV.sel !== day) return;
+    const html = list.map(s => `<div class="sess"><b>${esc(new Date(s.started_at).toLocaleTimeString().slice(0, -3))}</b> · ${esc(s.workout_name || '')}<br>总用时 ${fmtDur(s.duration_sec)} · 动作用时 ${fmtDur(s.active_sec)} · 完成 ${s.moves_done} 个动作
       <div class="thumbs">${s.images.map(i => `<figure><img loading="lazy" src="api/images/${i.id}" alt="">第${i.grp + 1}组</figure>`).join('')}</div>
       <button data-del="${s.id}" class="danger">删除这条</button></div>`).join('');
-    histView(`<h2>${esc(day)}</h2>${html || '<div class="sub">当天没有记录</div>'}<div class="btns"><button id="bBack">返回</button><button id="bClose">关闭</button></div>`, true);
-    $('bBack').onclick = openHistory; $('bClose').onclick = closeModal;
-    $('pgHist').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    const [, mm, dd] = day.split('-'), wk = '日一二三四五六'[new Date(day + 'T00:00').getDay()];
+    box.innerHTML = `<h3>${+mm}月${+dd}日 · 周${wk}</h3>${html || '<div class="sub">当天没有记录</div>'}`;
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       if (!confirm('确定删除这条记录(含图片)吗?')) return;
-      await fetch('api/sessions/' + b.dataset.del + '?user=' + encodeURIComponent(USER), { method: 'DELETE' }); openDay(day);
+      await fetch('api/sessions/' + b.dataset.del + '?user=' + encodeURIComponent(USER), { method: 'DELETE' }); openHistory();
     });
-  } catch (e) {
-    histView(`<div class="note bad">加载失败:${esc(e.message)}</div><div class="btns"><button id="bBack">返回</button></div>`, true);
-    $('bBack').onclick = openHistory;
-  }
+  } catch (e) { box.innerHTML = `<div class="note bad">加载失败:${esc(e.message)}</div>`; }
 }
 
 // ---------- 识别 ----------

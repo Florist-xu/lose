@@ -548,6 +548,46 @@ body.miniOn .app{padding-bottom:calc(148px + var(--tbb))}
 body[data-tab=music] .app{padding-bottom:calc(148px + var(--tbb))}
 .mini-seek{pointer-events:none;cursor:default}
 .mini-seek .mini-thumb{display:none}
+/* 不在音乐 Tab 时:播放条向下收起,只留一条细细的进度线贴在 Tab 栏上方 */
+.mini{transition:transform .38s cubic-bezier(.3,.9,.3,1),background-color .3s,box-shadow .3s}
+.mini>:not(.mini-seek){transition:opacity .22s,transform .38s cubic-bezier(.3,.9,.3,1)}
+body:not([data-tab=music]) .mini{transform:translate(-50%,14px);background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;pointer-events:none}
+body:not([data-tab=music]) .mini>:not(.mini-seek){opacity:0;transform:translateY(10px)}
+body:not([data-tab=music]) .mini-seek{padding:0 22px}
+body:not([data-tab=music]) .mini-seek .mini-bar{height:2px;background:rgba(255,255,255,.08)}
+body:not([data-tab=music]) .mini-seek #miniFill{box-shadow:0 0 6px var(--ac)}
+body.miniOn:not([data-tab=music]) .app{padding-bottom:calc(92px + var(--tbb))}
+
+/* ===================== 记录:月历 ===================== */
+.hmonths{display:flex;gap:8px;overflow-x:auto;margin:2px -16px 12px;padding:2px 16px;scrollbar-width:none}
+.hmonths::-webkit-scrollbar{display:none}
+.hmonths button{flex:none;padding:7px 14px;border-radius:999px;font-size:13px;background:var(--surface2);color:var(--mut)}
+.hmonths button.on{background:var(--acd);color:#fff;font-weight:600}
+.hcal{padding:14px 12px 12px;border-radius:18px;background:var(--surface2)}
+.hcal-hd{display:flex;align-items:center;justify-content:space-between;margin:0 2px 10px}
+.hcal-hd b{font-size:17px;font-weight:700}
+.hcal-hd .ib{width:36px;height:36px;min-width:36px;padding:0;border-radius:50%;background:rgba(255,255,255,.06);color:var(--fg);display:grid;place-items:center}
+.hcal-hd .ib:disabled{opacity:.3}
+.hcal-hd svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.hstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.hstats div{padding:9px 6px;border-radius:12px;background:rgba(255,255,255,.04);text-align:center}
+.hstats b{display:block;font-size:17px;font-variant-numeric:tabular-nums}
+.hstats small{font-size:11px;color:var(--mut)}
+.hgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;touch-action:pan-y}
+.hgrid .wk{font-size:11px;color:var(--mut);text-align:center;padding:2px 0 4px}
+.hday{position:relative;aspect-ratio:1;border-radius:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:0;font-size:14px;font-variant-numeric:tabular-nums;
+  background:rgba(51,144,236,calc(var(--a,0) * .85));color:var(--fg)}
+.hday small{font-size:9px;line-height:1;opacity:.85}
+.hday.off{background:transparent;color:var(--mut);opacity:.55;cursor:default}
+.hday.blank{visibility:hidden}
+.hday.today{box-shadow:inset 0 0 0 1.5px var(--ac)}
+.hday.sel{box-shadow:inset 0 0 0 2px #fff}
+.hday.fut{opacity:.3}
+.hdetail{margin-top:14px}
+.hdetail h3{font-size:15px;margin:0 0 8px;color:var(--ac)}
+.hdetail .sess{background:var(--surface2);border:0;border-radius:14px;padding:12px;margin-bottom:8px;line-height:1.6}
+.hlegend{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:10px;font-size:11px;color:var(--mut)}
+.hlegend i{width:10px;height:10px;border-radius:3px;background:rgba(51,144,236,var(--a))}
 
 /* ===================== v9:歌词特效 ===================== */
 #lyBody{flex:1;overflow-y:auto;min-height:0;margin:0 -16px;padding:0 16px 4px}
