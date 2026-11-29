@@ -648,12 +648,12 @@ async function prepareRest(forceAll = false) {
   if (!t) { restAudio.removeAttribute('src'); restAudio.load(); return; }
   try { restAudio.src = await trackURL(t); lastTrackId = t.id; restAudio.loop = !forceAll && chosen() !== 'all' && !chosen().startsWith('playlist:'); } catch (e) { console.warn('休息音乐加载失败', e); }
 }
-async function loadTracks() {
+async function loadTracks(prep = true) {
   const [r, pr] = await Promise.all([fetch('api/music'), fetch('api/playlists')]);
   const j = await r.json(), pj = await pr.json();
   tracks = Array.isArray(j) ? j : [];
   playlists = Array.isArray(pj) ? pj : [];
-  await prepareRest();
+  if (prep) await prepareRest();
 }
 // 休息结束时暂停并记住进度,下次休息从断点继续(同一首歌),而不是重新开始
 let restPos = { src: '', t: 0 };
@@ -731,14 +731,22 @@ const MV = { lib: 'pl', pl: null, edit: false, q: '', sel: new Set(), mode: null
 const PV = { ctx: [] };   // 试听的上下文(用于"下一首")
 const previewId = () => { const k = restAudio.dataset.prev || ''; return k.startsWith('l:') ? +k.slice(2) : null; };
 
+// 打开音乐页:先用手头的数据立即画出来,再后台刷新(歌曲列表很快;网易云登录状态/歌单 5 分钟内不重复请求)
+let ncmFreshAt = 0;
 async function openMusic() {
-  try { await loadTracks(); } catch {}
-  if (MV.pl && !playlists.some(p => p.id === MV.pl)) MV.pl = null;
   renderMusic();
+  try { await loadTracks(false); } catch {}   // 只刷新列表,不重新准备休息音乐(那一步要请求网易云,很慢)
+  if (MV.pl && !playlists.some(p => p.id === MV.pl)) MV.pl = null;
+  if (TAB === 'music') renderMusic();
   checkClipboard(false);
-  const before = META.size; await ensureMeta(tracks.map(t => t.nid));          // 网易云歌曲补封面/歌手
-  const me = await ncmStatus(); let changed = !!me !== !!MV.me || me?.vip !== MV.me?.vip; MV.me = me;
-  const nb = MV.myPl.length; await loadMyPlaylists(); if (MV.myPl.length !== nb) changed = true;
+  const before = META.size, nb = MV.myPl.length, fresh = Date.now() - ncmFreshAt < 5 * 60e3;
+  const meP = fresh ? Promise.resolve(MV.me) : ncmStatus();
+  const [, me] = await Promise.all([ensureMeta(tracks.map(t => t.nid)), meP,   // 网易云歌曲补封面/歌手
+    !fresh && MV.me?.uid ? loadMyPlaylists() : null]);                           // 已知账号:歌单和登录状态并行拉
+  let changed = !!me !== !!MV.me || me?.vip !== MV.me?.vip || me?.uid !== MV.me?.uid; MV.me = me;
+  if (!fresh && (changed || !MV.myPl.length)) await loadMyPlaylists();
+  if (!fresh) ncmFreshAt = Date.now();
+  if (MV.myPl.length !== nb) changed = true;
   if (TAB === 'music' && !MV.view && (META.size !== before || changed)) renderMusic();
 }
 function bindMusicTop() {
@@ -1564,7 +1572,7 @@ async function openNcmLogin() {
     box.innerHTML = `<div class="sect" style="padding-top:0">训练账户</div><div class="list"><div class="li"><span class="av lg">${esc([...USER][0]?.toUpperCase() || '?')}</span><span class="lt">${esc(USER)}<small>训练记录按用户名保存</small></span><button class="ib txt" id="acSwitch">切换</button></div></div><div class="sect">网易云音乐</div>` + `<div class="ncmMe"><img src="${coverOf(me.avatar, 120)}" alt=""><b>${esc(me.name)}</b><span>${me.vip ? '黑胶 VIP · 可播放 VIP 歌曲' : '普通账号'}</span></div>
       <div class="btns"><button class="danger" id="ncmOut">退出网易云登录</button></div>`;
     bindAcct();
-    $('ncmOut').onclick = async () => { try { await ncm('/logout'); } catch {} lsSet('ncmCookie', ''); ncmSheet.hidden = true; toast('已退出网易云'); MV.me = null; MV.myPl = []; self.ncmMe = null; showUser(); if (TAB === 'music') renderMusic(); };
+    $('ncmOut').onclick = async () => { try { await ncm('/logout'); } catch {} lsSet('ncmCookie', ''); ncmSheet.hidden = true; toast('已退出网易云'); MV.me = null; MV.myPl = []; ncmFreshAt = 0; self.ncmMe = null; showUser(); if (TAB === 'music') renderMusic(); };
     return;
   }
   box.innerHTML = `<div class="sect" style="padding-top:0">训练账户</div><div class="list"><div class="li"><span class="av lg">${esc([...USER][0]?.toUpperCase() || '?')}</span><span class="lt">${esc(USER)}<small>训练记录按用户名保存</small></span><button class="ib txt" id="acSwitch">切换</button></div></div><div class="sect">网易云音乐</div>` + `<div class="seg ncmSeg"><button class="on" data-lg="qr">扫码登录</button><button data-lg="sms">验证码登录</button></div><div id="ncmPane"></div>`;
@@ -1583,7 +1591,7 @@ async function openNcmLogin() {
           const s = await ncm('/login/qr/check', { key: k, timestamp: Date.now() });
           if (s.code === 802) $('qrSt').textContent = '已扫码,请在手机上确认登录';
           if (s.code === 800) { clearInterval(qrTimer); $('qrSt').textContent = '二维码已过期,切换一下标签重新生成'; }
-          if (s.code === 803) { clearInterval(qrTimer); lsSet('ncmCookie', s.cookie); toast('网易云登录成功'); openNcmLogin(); MV.me = undefined; if (TAB === 'music') openMusic(); }
+          if (s.code === 803) { clearInterval(qrTimer); lsSet('ncmCookie', s.cookie); toast('网易云登录成功'); openNcmLogin(); MV.me = undefined; ncmFreshAt = 0; if (TAB === 'music') openMusic(); }
         } catch {}
       }, 2500);
     } catch (e) { pane.innerHTML = `<div class="note bad">二维码生成失败:${esc(e.message)}</div>`; }
@@ -1599,7 +1607,7 @@ async function openNcmLogin() {
     };
     $('lgGo').onclick = async () => {
       const ph = $('lgPhone').value.trim(), code = $('lgCode').value.trim(); if (!ph || !code) return note('请填写手机号和验证码', 'bad');
-      try { const j = await ncm('/login/cellphone', { phone: ph, captcha: code, timestamp: Date.now() }); if (j.code !== 200 || !j.cookie) throw new Error(j.message || j.msg || '登录失败'); lsSet('ncmCookie', j.cookie); toast('网易云登录成功'); openNcmLogin(); MV.me = undefined; if (TAB === 'music') openMusic(); }
+      try { const j = await ncm('/login/cellphone', { phone: ph, captcha: code, timestamp: Date.now() }); if (j.code !== 200 || !j.cookie) throw new Error(j.message || j.msg || '登录失败'); lsSet('ncmCookie', j.cookie); toast('网易云登录成功'); openNcmLogin(); MV.me = undefined; ncmFreshAt = 0; if (TAB === 'music') openMusic(); }
       catch (e) { note(e.message + '(网易云风控时请改用扫码登录)', 'bad'); }
     };
   };
@@ -1672,8 +1680,10 @@ function showClipBanner(text, c) {
   $('cbNo').onclick = () => { dismissedClip = text; box.hidden = true; };
   $('cbGo').onclick = () => { dismissedClip = text; box.hidden = true; lk.value = text.trim(); syncClr(); openAdd(); importLink(c.kind); };
 }
+// iOS 上非点击触发的剪贴板读取会弹出系统"粘贴/朗读"气泡,所以 iOS 只在点"粘贴"按钮时读取
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 async function checkClipboard(manual) {
-  if (!manual && TAB !== 'music') return;
+  if (!manual && (IOS || TAB !== 'music')) return;
   let t = '';
   try { t = (await navigator.clipboard.readText()) || ''; }
   catch { if (manual) mNote('浏览器不允许读取剪贴板:请长按输入框粘贴', 'bad'); return; }
