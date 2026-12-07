@@ -81,6 +81,7 @@ body.training .hero{display:none}
 .seg{display:flex;padding:3px;border-radius:10px;background:var(--bg)}
 .seg button{padding:6px 13px;font-size:13px;background:none;color:var(--mut);border-radius:8px}
 .seg button.on{color:#fff;background:var(--acd)}
+.prow[hidden]{display:none}#relaxSeg button{padding:6px 10px}
 input.sw{appearance:none;-webkit-appearance:none;flex:none;width:51px;height:31px;border-radius:999px;background:#3a4a5c;position:relative;cursor:pointer;transition:background .2s;margin:0;border:0;padding:0}
 input.sw::after{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.35);transition:transform .22s cubic-bezier(.3,1.3,.5,1)}
 input.sw:checked{background:var(--ok)}input.sw:checked::after{transform:translateX(20px)}
@@ -730,6 +731,11 @@ body.miniOn:not([data-tab=music]) .app{padding-bottom:calc(92px + var(--tbb))}
     <div class="prow"><span>识别灵敏度</span>
       <div class="seg" id="sensSeg"><button data-v="1.4">严格</button><button data-v="1.8" class="on">标准</button><button data-v="2.6">宽松</button></div>
       <select id="sens" hidden><option value="1.4">严格</option><option value="1.8" selected>标准</option><option value="2.6">宽松</option></select></div>
+    <div class="prow"><span>热身模式<small>5 分钟·带音乐</small></span>
+      <div class="seg" id="warmSeg"><button data-v="ask">每次问</button><button data-v="on">总是</button><button data-v="off">不热身</button></div></div>
+    <label class="prow"><span>训练后放松音乐</span><input type="checkbox" class="sw" id="relaxOn" checked></label>
+    <div class="prow" id="relaxRow"><span>自动停止</span>
+      <div class="seg" id="relaxSeg"><button data-v="1">1分</button><button data-v="3" class="on">3分</button><button data-v="5">5分</button><button data-v="10">10分</button><button data-v="0">不停</button></div></div>
     <label class="prow"><span>镜像画面</span><input type="checkbox" class="sw" id="mirror" checked></label>
     <label class="prow"><span>示范音乐<small id="bgmState"></small></span><input type="checkbox" class="sw" id="sound" checked></label>
     <label class="prow"><span>调试信息</span><input type="checkbox" class="sw" id="debug"></label>

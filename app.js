@@ -183,13 +183,16 @@ function renderHud() {
 
 // ---------- 流程 ----------
 function resetCount() { S.rep = 0; S.holdAcc = 0; S.good = false; S.flags = { L: false, R: false }; S.sideCnt = { L: 0, R: 0 }; S.moveTime = 0; S.lifts = { L: mkLift(), R: mkLift() }; }
-function startRest(sec = DATA.restSec, groupBreak = false) {
-  resetCount(); S.phase = 'rest'; S.restLeft = sec; S.groupBreak = groupBreak; mPause();
+const WARM_SEC = 300;   // 热身模式:5 分钟(带音乐),不计入训练用时
+function startRest(sec = DATA.restSec, groupBreak = false, warm = false) {
+  resetCount(); S.phase = 'rest'; S.restLeft = sec; S.groupBreak = groupBreak; S.warm = warm; mPause();
   mSeek(seg().start + 1); renderChips(); renderHud();
   $('bigCd').classList.toggle('small', groupBreak);
+  $('bSkipRest').textContent = warm ? '跳过热身' : '跳过休息';
   if (groupBreak) {
-    showBig(`${gname(S.g - 1)}完成 🎉 中场休息`, fmt(Math.ceil(S.restLeft)), `下一组:${gname(S.g)} · ${tpl().name}`);
-    $('bigBtns').style.display = 'flex'; $('bPauseMusic').textContent = '⏸ 音乐'; setMsg('中场休息中…'); playRestMusic();
+    if (warm) showBig('热身 🔥 跟着音乐动起来', fmt(Math.ceil(S.restLeft)), `活动肩、髋、膝关节 · 之后开始:${tpl().name} · 准备好了可随时跳过`);
+    else showBig(`${gname(S.g - 1)}完成 🎉 中场休息`, fmt(Math.ceil(S.restLeft)), `下一组:${gname(S.g)} · ${tpl().name}`);
+    $('bigBtns').style.display = 'flex'; $('bPauseMusic').textContent = '⏸ 音乐'; setMsg(warm ? '热身中…' : '中场休息中…'); playRestMusic();
   } else {
     $('bigBtns').style.display = 'none';
     showBig(`${gname(S.g)} · ${tpl().name}`, Math.ceil(S.restLeft), '准备,站到画面中');
@@ -197,7 +200,7 @@ function startRest(sec = DATA.restSec, groupBreak = false) {
   }
 }
 function startActive() {
-  S.phase = 'active'; S.groupBreak = false; restAudio.pause(); $('bigBtns').style.display = 'none'; hideBig(); beep(1200, 0.25); renderChips();
+  S.phase = 'active'; S.groupBreak = false; S.warm = false; restAudio.pause(); $('bigBtns').style.display = 'none'; hideBig(); beep(1200, 0.25); renderChips();
   S.startedAt ??= new Date();
   S.plan[S.g] ??= { m: Math.floor(Math.random() * NM()), at: 4 + Math.random() * 14 }; // 每组随机抓拍:随机动作 + 随机时刻
   setMsg(HOLD ? '开始!保持身体成一条直线,姿势标准才计时' : '开始!左右腿各抬一次算 1 次', '');
@@ -274,15 +277,37 @@ function showSavePrompt() {
     $('bAgain').onclick = () => location.reload(); $('bClose').onclick = closeModal;
   };
 }
+// 训练后的放松音乐:可在设置里开关、设时长(0 = 不自动停止)。放松音乐直接交给音乐页的播放器接管,
+// 到点自动暂停并切到音乐页(项目已结束),歌还在播放条里,点播放即可继续
+const relaxOn = () => lsGet('relaxOn', '1') !== '0', relaxMin = () => +lsGet('relaxMin', '3');
 let relaxTimer = null, relaxUntil = 0;
+function relaxToPlayer() {
+  let it = null, q = [];
+  if (restAudio.dataset.ncm && NR.cur) { it = NR.cur; q = NR.list.length ? NR.list : [NR.cur]; }
+  else { const t = tracks.find(x => x.id === lastTrackId); if (t) { it = itemLocal(t); q = tracks.map(itemLocal); } }
+  if (!it || !restAudio.getAttribute('src')) return false;
+  PL.q = q; PL.i = q.findIndex(x => x.key === it.key); if (PL.i < 0) { PL.q = [it]; PL.i = 0; }
+  restAudio.dataset.prev = it.key; restAudio.loop = PL.mode === 'one';
+  syncMini(); syncPlayer(); markPlaying(); loadLyrics(it);
+  return true;
+}
 function startRelax() {
-  if (!tracks.length && !isNcmRest()) return false;
-  relaxUntil = Date.now() + 180000; restAudio.muted = false;
+  if (!relaxOn() || (!tracks.length && !isNcmRest())) return false;
+  restAudio.muted = false; relaxToPlayer();
   restAudio.play().catch(() => {});
-  clearTimeout(relaxTimer); relaxTimer = setTimeout(stopRelax, 180000);
+  clearTimeout(relaxTimer);
+  const ms = relaxMin() * 60000; relaxUntil = ms ? Date.now() + ms : Infinity;
+  if (ms) relaxTimer = setTimeout(relaxEnd, ms);
   return true;
 }
 function stopRelax() { clearTimeout(relaxTimer); relaxUntil = 0; restAudio.pause(); }
+function relaxEnd() {   // 到设定时间:暂停,并把音乐页显示出来
+  relaxTimer = null; relaxUntil = 0;
+  if (restAudio.paused) return;   // 你已经自己停了/换了歌,不打扰
+  restAudio.pause();
+  if (modal.classList.contains('show') || TAB === 'train') { closeModal(); switchTab('music'); }
+  toast('放松音乐已自动暂停,可在播放条继续播放', 2600);
+}
 
 // ---------- 今日数据:今日时长 / 近 7 天次数 / 连续天数 ----------
 async function loadToday() {
@@ -305,9 +330,11 @@ async function doSave(p) {
     const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
     S.saved = true; const relaxing = startRelax(); loadToday();
     openModal(`<h2>✅ 已保存</h2><div class="sub">今天累计 ${j.day_sessions} 次训练,共 ${fmtDur(j.day_total_sec)}。</div>
-      ${relaxing ? '<div class="sub" id="relaxNote">🎵 摄像头已关闭,正在播放 3 分钟放松音乐</div>' : '<div class="sub">摄像头已关闭。(还没有休息音乐,可在「休息音乐」里添加,下次结束后会自动放松 3 分钟)</div>'}
-      <div class="btns"><button id="bHist" class="pri">查看历史</button>${relaxing ? '<button id="bStopRelax">⏸ 停止音乐</button>' : ''}<button id="bAgain">重新开始</button></div>`, true);
+      ${relaxing ? `<div class="sub" id="relaxNote">🎵 摄像头已关闭,正在播放放松音乐${relaxMin() ? `(${relaxMin()} 分钟后自动暂停并打开音乐页)` : ''}</div>`
+        : `<div class="sub">摄像头已关闭。${relaxOn() ? '(还没有休息音乐,可在音乐页添加)' : '(放松音乐已在设置里关闭)'}</div>`}
+      <div class="btns"><button id="bHist" class="pri">查看历史</button>${relaxing ? '<button id="bMusic">🎵 音乐页</button><button id="bStopRelax">⏸ 停止</button>' : ''}<button id="bAgain">重新开始</button></div>`, true);
     if ($('bStopRelax')) $('bStopRelax').onclick = () => { stopRelax(); $('bStopRelax').remove(); $('relaxNote').textContent = '放松音乐已停止'; };
+    if ($('bMusic')) $('bMusic').onclick = () => { closeModal(); switchTab('music'); };
     $('bHist').onclick = () => { closeModal(); switchTab('hist'); }; $('bAgain').onclick = () => location.reload();
   } catch (e) {
     $('bSave').disabled = $('bDiscard').disabled = false;
@@ -484,7 +511,7 @@ function loop(now) {
     else if (ok && S.phase !== 'idle' && S.phase !== 'done') track(lm);
   }
   if (!S.paused && (S.phase === 'rest' || S.phase === 'active')) {
-    S.totalTime += dt;
+    if (!S.warm) S.totalTime += dt;   // 热身不计入训练用时
     if (S.phase === 'rest') {
       const prev = Math.ceil(S.restLeft); S.restLeft -= dt;
       if (Math.ceil(S.restLeft) !== prev && S.restLeft > 0 && S.restLeft <= 3) beep(660, 0.1);
@@ -516,8 +543,19 @@ $('btnPause').onclick = () => {
 };
 addEventListener('keydown', e => { if (e.key === 'n') $('btnSkip').click(); if (e.key === ' ') { e.preventDefault(); $('btnPause').click(); } });
 
-$('btnStart').onclick = async () => {
+// 点"开始":按设置里的"热身模式"决定直接开始 / 总是热身 / 每次询问
+$('btnStart').onclick = () => {
   if (!USER) { showLogin(false); return; }
+  const m = lsGet('warmMode', 'ask');
+  if (m === 'on') return startWorkout(true);
+  if (m === 'off') return startWorkout(false);
+  openModal(`<h2>开始训练</h2><div class="sub">先热身吗?5 分钟热身,配合休息音乐把肩、髋、膝关节活动开,更不容易受伤。热身不计入训练用时。</div>
+    <div class="btns"><button id="wGo" class="pri">🔥 热身 5 分钟</button><button id="wNo">直接开始</button></div>
+    <label class="prow" style="margin-top:10px;border:0;font-size:14px;color:var(--mut)"><span>记住我的选择(可在设置里改)</span><input type="checkbox" class="sw" id="wRem"></label>`, true);
+  const pick = warm => { if ($('wRem').checked) lsSet('warmMode', warm ? 'on' : 'off'); closeModal(); startWorkout(warm); };
+  $('wGo').onclick = () => pick(true); $('wNo').onclick = () => pick(false);
+};
+async function startWorkout(warm) {
   stopPreview();
   enterFS(); lock(true);
   try { actx ??= new AudioContext(); actx.resume(); } catch {}
@@ -536,9 +574,10 @@ $('btnStart').onclick = async () => {
     await ref.play().then(() => ref.pause()).catch(() => {});
     $('btnPause').disabled = $('btnSkip').disabled = $('btnEnd').disabled = false;
     stage.classList.add('live'); document.body.classList.add('training'); syncFS();
-    S.g = 0; S.m = 0; startRest();
+    S.g = 0; S.m = 0;
+    if (warm) startRest(WARM_SEC, true, true); else startRest();
   } catch (err) { exitFS(); lock(false); setMsg('启动失败:' + err.message + '(请用 http://localhost:8080 打开并允许摄像头)', 'bad'); $('btnStart').disabled = false; console.error(err); }
-};
+}
 
 // ---------- 用户(只凭用户名区分,无密码) ----------
 let USER = ''; try { USER = localStorage.getItem('user') || ''; } catch {}
@@ -1735,6 +1774,16 @@ const setSheet = $('setSheet');
 $('btnSet').onclick = () => { setSheet.hidden = false; };
 $('setDone').onclick = () => { setSheet.hidden = true; };
 setSheet.addEventListener('click', e => { if (e.target === setSheet) setSheet.hidden = true; });
+// 热身模式 / 放松音乐设置
+function bindSeg(id, key, def) {
+  const seg = $(id), sync = () => seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === lsGet(key, def)));
+  seg.addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (v == null) return; lsSet(key, v); sync(); });
+  sync();
+}
+bindSeg('warmSeg', 'warmMode', 'ask'); bindSeg('relaxSeg', 'relaxMin', '3');
+const syncRelaxRow = () => { $('relaxOn').checked = relaxOn(); $('relaxRow').hidden = !relaxOn(); };
+$('relaxOn').onchange = e => { lsSet('relaxOn', e.target.checked ? '1' : '0'); syncRelaxRow(); };
+syncRelaxRow();
 // 在 iOS App 里运行时:设置面板多一项"切换服务器地址"
 if (window.webkit?.messageHandlers?.app) {
   const row = document.createElement('button'); row.className = 'prow'; row.style.cssText = 'width:100%;background:none;border-radius:0;padding:13px 0';
